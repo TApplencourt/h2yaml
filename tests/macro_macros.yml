@@ -1,0 +1,34 @@
+declarations:
+- name: a
+  type:
+    kind: int
+    name: int
+macros:
+- name: ONE
+  value: 1
+- name: HEX
+  value: 16
+- name: OCTAL
+  value: 8
+- name: SUFFIX
+  value: 64
+- name: LONG_SUFFIX
+  value: 2147483647
+- name: NEGATIVE
+  value: -1
+- name: POSITIVE
+  value: 2
+- name: INVERT
+  value: -1
+- name: PARENS
+  value: 3
+- name: ARITHMETIC
+  value: 10
+- name: NEGATIVE_DIVIDE
+  value: -3
+- name: NEGATIVE_MODULO
+  value: -1
+- name: SHIFTS
+  value: 4
+- name: BITS
+  value: 19

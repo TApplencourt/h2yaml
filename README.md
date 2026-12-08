@@ -78,9 +78,28 @@ By default, all system headers are ignored. To include them, use:
 h2yaml --filter-header None
 ```
 
+### Macro values
+
+`--macros` adds a `macros` list: the value of each object-like macro whose body is an integer constant expression.
+The body can use integer literals (with C suffixes such as `u` or `ULL`, in decimal, hex or octal), earlier such macros, parentheses, and the arithmetic and bitwise operators.
+Other macros (function-like, casts, floats, strings, unknown names) are left out.
+
+```c
+#define SIZE 64u
+#define TWICE (SIZE * 2)
+```
+```bash
+$ h2yaml --macros header.h
+macros:
+- name: SIZE
+  value: 64
+- name: TWICE
+  value: 128
+```
+
 ## Format
 
-The YAML will consist of 6 declarations sections: `structs,` `unions,` `typedefs,` `declarations,` `functions,` and `enums.` 
+The YAML will consist of 6 declarations sections: `structs,` `unions,` `typedefs,` `declarations,` `functions,` and `enums,` plus `macros` with `--macros`. 
 Each declaration will contain a name, a type, and potentially a list of members.
 
 ## Example:

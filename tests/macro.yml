@@ -1,0 +1,5 @@
+declarations:
+- name: a
+  type:
+    kind: int
+    name: int
