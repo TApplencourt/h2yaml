@@ -64,6 +64,26 @@ def test_canonicalization():
     assert new_yml == ref_yml
 
 
+def test_macros():
+    filename = "./tests/macro"
+    new_yml = yaml.safe_load(h2yaml.h2yaml(f"{filename}.h", macros=True))
+
+    with open(f"{filename}_macros.yml", "r") as f:
+        ref_yml = yaml.safe_load(f)
+
+    assert new_yml == ref_yml
+
+
+def test_macros_main(capsys):
+    filename = "./tests/macro"
+    new_yml = run_main_and_get_yaml(capsys, ["--macros", f"{filename}.h"])
+
+    with open(f"{filename}_macros.yml", "r") as f:
+        ref_yml = yaml.safe_load(f)
+
+    assert new_yml == ref_yml
+
+
 def test_system_header():
     filename = "./tests/function"
 

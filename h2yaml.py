@@ -9,6 +9,7 @@
 __version__ = "0.4.3"
 
 import argparse
+import ast
 import bisect
 import os
 import re
@@ -524,6 +525,72 @@ def parse_type(t: clang.cindex.Type, cursors: Iterator) -> dict:
             raise NotImplementedError(f"parse_type: {k}")
 
 
+#
+#   |\/|  _.  _ ._ _   _
+#   |  | (_| (_ | (_) _>
+#
+# The value of an object-like macro whose body is an integer constant
+# expression: integer literals (C suffixes and octal allowed), earlier such
+# macros, parentheses, and the arithmetic and bitwise operators.
+_C_INTEGER_SUFFIX = re.compile(r"\b(0[xX][0-9a-fA-F]+|\d+)[uUlL]+\b")
+_C_OCTAL = re.compile(r"\b0([0-7]+)\b")
+_BINARY_OPERATORS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.FloorDiv: lambda a, b: int(a / b),  # C rounds toward zero
+    ast.Mod: lambda a, b: a - b * int(a / b),
+    ast.LShift: lambda a, b: a << b,
+    ast.RShift: lambda a, b: a >> b,
+    ast.BitOr: lambda a, b: a | b,
+    ast.BitAnd: lambda a, b: a & b,
+    ast.BitXor: lambda a, b: a ^ b,
+}
+_UNARY_OPERATORS = {
+    ast.USub: lambda a: -a,
+    ast.UAdd: lambda a: a,
+    ast.Invert: lambda a: ~a,
+}
+
+
+def eval_macro_expression(node: ast.AST, values: dict) -> int:
+    match node:
+        case ast.Expression(body=body):
+            return eval_macro_expression(body, values)
+        case ast.Constant(value=value) if type(value) is int:
+            return value
+        case ast.Name(id=name) if name in values:
+            return values[name]
+        case ast.UnaryOp(op=op, operand=operand) if type(op) in _UNARY_OPERATORS:
+            return _UNARY_OPERATORS[type(op)](eval_macro_expression(operand, values))
+        case ast.BinOp(left=left, op=op, right=right) if type(op) in _BINARY_OPERATORS:
+            return _BINARY_OPERATORS[type(op)](
+                eval_macro_expression(left, values),
+                eval_macro_expression(right, values),
+            )
+    raise ValueError(f"not an integer constant expression: {ast.dump(node)}")
+
+
+def parse_macro_definition(c: clang.cindex.Cursor):
+    tokens = list(c.get_tokens())
+    # An empty macro, or a function-like one: its `(` touches its name.
+    if len(tokens) < 2 or (
+        tokens[1].spelling == "("
+        and tokens[1].extent.start.column == tokens[0].extent.end.column
+    ):
+        return
+    expr = " ".join(t.spelling for t in tokens[1:])
+    expr = _C_OCTAL.sub(r"0o\1", _C_INTEGER_SUFFIX.sub(r"\1", expr))
+    try:
+        value = eval_macro_expression(
+            ast.parse(expr.replace("/", "//"), mode="eval"), MACRO_VALUES
+        )
+    except (ValueError, SyntaxError, ZeroDivisionError):
+        return
+    MACRO_VALUES[c.spelling] = value
+    DECLARATIONS["macros"].append({"name": c.spelling, "value": value})
+
+
 #    _                 _
 #   |_) _. ._ _  _    | \  _   _ |
 #   |  (_| | _> (/_   |_/ (/_ (_ |
@@ -545,9 +612,12 @@ def parse_decl(c: clang.cindex.Cursor) -> dict | None:
             return parse_function_decl(c)
         case clang.cindex.CursorKind.VAR_DECL:
             return parse_var_decl(c)
+        case clang.cindex.CursorKind.MACRO_DEFINITION:
+            if MACROS:
+                parse_macro_definition(c)
+            return
         case (
             clang.cindex.CursorKind.MACRO_INSTANTIATION
-            | clang.cindex.CursorKind.MACRO_DEFINITION
             | clang.cindex.CursorKind.INCLUSION_DIRECTIVE
         ):
             return
@@ -773,7 +843,7 @@ def parse_enum_decl(c: clang.cindex.Cursor) -> dict:
 #    | | (_| | | _> | (_|  |_ | (_) | |   |_| | | |  |_
 #
 def parse_translation_unit(
-    t: clang.cindex.Cursor, pattern, canonicalization, compat_cast_to_yaml
+    t: clang.cindex.Cursor, pattern, canonicalization, compat_cast_to_yaml, macros=False
 ):
     assert t.kind == clang.cindex.CursorKind.TRANSLATION_UNIT
 
@@ -781,7 +851,15 @@ def parse_translation_unit(
     global DECLARATIONS
     DECLARATIONS = {
         k: []
-        for k in ("structs", "unions", "typedefs", "declarations", "functions", "enums")
+        for k in (
+            "structs",
+            "unions",
+            "typedefs",
+            "declarations",
+            "functions",
+            "enums",
+            "macros",
+        )
     }
 
     # Struct and Union can be self-referential,
@@ -800,6 +878,11 @@ def parse_translation_unit(
 
     global COMPAT_CAST_TO_YAML
     COMPAT_CAST_TO_YAML = compat_cast_to_yaml
+
+    # MACROS is checked to give the value of the integer macros
+    global MACROS, MACRO_VALUES
+    MACROS = macros
+    MACRO_VALUES = {}
 
     for c in t.get_interesting_children():
         # Warning: will modify `DECLARATIONS` global variable
@@ -822,6 +905,7 @@ def h2yaml(
     canonicalization=False,
     compat_cast_to_yaml=False,
     include_builtin_headers=False,
+    macros=False,
 ):
     if file == "-":
         data = sys.stdin.buffer.read()
@@ -843,6 +927,7 @@ def h2yaml(
         [include_builtin_headers, pattern],
         canonicalization,
         compat_cast_to_yaml,
+        macros,
     )
     return yaml.dump(decls, Dumper=Dumper)
 
@@ -906,6 +991,12 @@ def parse_args(argv):
         "--compat-cast-to-yaml",
         action="store_true",
         help="Mimic cast-to-yaml output",
+    )
+
+    parser.add_argument(
+        "--macros",
+        action="store_true",
+        help="Give the value of each object-like macro that is an integer constant expression.",
     )
 
     parser.add_argument("file", help="File to process or '-' for stdin")
